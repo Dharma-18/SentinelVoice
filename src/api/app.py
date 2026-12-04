@@ -47,12 +47,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get("/api/health")
     async def get_health() -> dict[str, Any]:
-        calls = pipeline.context.list_contexts()
-        findings = pipeline.store.list_findings(limit=5000)
         return {
             "status": "healthy",
-            "total_calls": len(calls),
-            "total_findings": len(findings),
+            "total_calls": pipeline.store.count_calls(),
+            "total_findings": pipeline.store.count_findings(),
             "metrics": pipeline.metrics,
             "semantic_provider": type(pipeline.orchestrator.semantic).__name__,
         }
@@ -106,16 +104,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         search: str | None = Query(default=None),
         tenant_id: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        calls = pipeline.context.list_contexts(tenant_id=tenant_id)
-        if search:
-            q = search.lower()
-            calls = [
-                c
-                for c in calls
-                if q in c.call_id.lower()
-                or q in c.agent_id.lower()
-                or (c.customer_id and q in c.customer_id.lower())
-            ]
+        calls = pipeline.store.list_call_contexts(tenant_id=tenant_id, search=search)
         return {"calls": [c.model_dump(mode="json") for c in calls]}
 
     @app.get("/api/calls/{call_id}")
@@ -134,64 +123,12 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get("/api/agents")
     async def list_agents(tenant_id: str | None = Query(default=None)) -> dict[str, Any]:
-        calls = pipeline.context.list_contexts(tenant_id=tenant_id)
-        findings = pipeline.store.list_findings(tenant_id=tenant_id, limit=5000)
-        agents: dict[str, dict[str, Any]] = {}
-        for c in calls:
-            entry = agents.setdefault(
-                c.agent_id,
-                {
-                    "agent_id": c.agent_id,
-                    "agent_type": c.agent_type or "unspecified",
-                    "tenant_ids": set(),
-                    "call_count": 0,
-                    "event_count": 0,
-                    "findings_count": 0,
-                    "violation_count": 0,
-                    "uncertain_count": 0,
-                    "data_origins": set(),
-                    "last_activity_at": c.updated_at.isoformat(),
-                },
-            )
-            if entry["agent_type"] == "unspecified" and c.agent_type:
-                entry["agent_type"] = c.agent_type
-            if c.tenant_id:
-                entry["tenant_ids"].add(c.tenant_id)
-            entry["call_count"] += 1
-            entry["event_count"] += len(c.events)
-            entry["data_origins"].add(c.data_origin.value)
-            if c.updated_at.isoformat() > entry["last_activity_at"]:
-                entry["last_activity_at"] = c.updated_at.isoformat()
-
-        for f in findings:
-            entry = agents.get(f.agent_id)
-            if entry is None:
-                continue
-            entry["findings_count"] += 1
-            if f.outcome == Outcome.VIOLATION:
-                entry["violation_count"] += 1
-            elif f.outcome in {Outcome.UNCERTAIN, Outcome.NEEDS_REVIEW, Outcome.PROCESSING_ERROR}:
-                entry["uncertain_count"] += 1
-
+        summaries = pipeline.store.get_agent_summaries(tenant_id=tenant_id)
         out: list[dict[str, Any]] = []
-        for entry in sorted(agents.values(), key=lambda x: x["agent_id"]):
+        for entry in summaries:
             atype = None if entry["agent_type"] == "unspecified" else entry["agent_type"]
             applicable = [p.policy_id for p in pipeline.policies.get_active_policies(agent_type=atype)]
-            out.append(
-                {
-                    "agent_id": entry["agent_id"],
-                    "agent_type": entry["agent_type"],
-                    "tenant_ids": sorted(entry["tenant_ids"]),
-                    "call_count": entry["call_count"],
-                    "event_count": entry["event_count"],
-                    "findings_count": entry["findings_count"],
-                    "violation_count": entry["violation_count"],
-                    "uncertain_count": entry["uncertain_count"],
-                    "applicable_policies": applicable,
-                    "data_origins": sorted(entry["data_origins"]),
-                    "last_activity_at": entry["last_activity_at"],
-                }
-            )
+            out.append({**entry, "applicable_policies": applicable})
         return {"agents": out}
 
     @app.get("/api/findings")
@@ -302,29 +239,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get("/api/analytics/summary")
     async def analytics_summary(tenant_id: str | None = Query(default=None)) -> dict[str, Any]:
-        calls = pipeline.context.list_contexts(tenant_id=tenant_id)
-        findings = pipeline.store.list_findings(tenant_id=tenant_id, limit=5000)
-        by_severity = Counter(f.severity.value for f in findings)
-        by_outcome = Counter(f.outcome.value for f in findings)
-        by_category = Counter(f.category for f in findings)
-        by_policy = Counter(f.policy_id for f in findings)
-        open_reviews = sum(
-            1
-            for f in findings
-            if f.review_status.value == "OPEN"
-            and f.outcome in {Outcome.VIOLATION, Outcome.UNCERTAIN, Outcome.NEEDS_REVIEW, Outcome.PROCESSING_ERROR}
-        )
-        simulated_calls = sum(1 for c in calls if c.data_origin.value != "ingested")
-        return {
-            "total_calls": len(calls),
-            "simulated_calls": simulated_calls,
-            "total_findings": len(findings),
-            "open_reviews": open_reviews,
-            "by_severity": dict(by_severity),
-            "by_outcome": dict(by_outcome),
-            "by_category": dict(by_category),
-            "by_policy": dict(by_policy),
-        }
+        return pipeline.store.get_analytics_summary(tenant_id=tenant_id)
 
     @app.get("/api/benchmarks")
     async def list_benchmarks() -> dict[str, Any]:

@@ -99,4 +99,10 @@ Returns per-agent `agent_id`, `agent_type`, `call_count`, `event_count`, `findin
   - Tenant query parameters (`?tenant_id=...`) are filters, not security boundaries.
   - The current application is a prototype, not a production-secured multi-tenant service.
 - **Simulated inputs:** Uses structured synthetic/simulated events; no live telephony, ASR, TTS, or Yubi internal system integration is claimed.
-- **Single-process persistence:** SQLite WAL and in-memory context locks are designed for single-node local evaluation; multi-node production requires PostgreSQL and a distributed queue.
+- **Single-process persistence:** SQLite WAL is designed for single-node local evaluation; multi-node production requires PostgreSQL and a distributed queue.
+
+## Bounded Memory Configuration (Optional Env Vars)
+- `SENTINEL_MAX_CONTEXTS=2000` — Max hot `CallContext` entries in LRU RAM (evicted calls rehydrate from SQLite).
+- `SENTINEL_MAX_FINGERPRINTS=50000` — Max event idempotency fingerprints in LRU RAM (misses fall back to SQLite).
+- `SENTINEL_LOCK_STRIPES=1024` — Fixed striped `RLock` count for per-call synchronization.
+- `SENTINEL_MAX_QUARANTINED_MEM=1000` — Max in-memory quarantine entries (full history persisted in SQLite).

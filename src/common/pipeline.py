@@ -7,6 +7,7 @@ from typing import Any
 
 from src.alerts import AlertService
 from src.audit import AuditStore
+from src.config import MemoryConfig, get_memory_config
 from src.context import ConversationContextService
 from src.ingestion import IngestionService
 from src.policies import PolicyRegistry, get_default_policies
@@ -29,10 +30,21 @@ from src.verification import VerificationOrchestrator
 class SentinelPipeline:
     """Coordinates ingestion, context reconstruction, verification, alerting, and audit."""
 
-    def __init__(self, db_path: str = "sentinelvoice.db") -> None:
+    def __init__(self, db_path: str = "sentinelvoice.db", memory_config: MemoryConfig | None = None) -> None:
+        self.memory_config = memory_config or get_memory_config()
         self.store = AuditStore(db_path=db_path)
-        self.ingestion = IngestionService()
-        self.context = ConversationContextService()
+        self.ingestion = IngestionService(
+            max_fingerprints=self.memory_config.max_fingerprints,
+            max_quarantined_mem=self.memory_config.max_quarantined_mem,
+            fingerprint_lookup=self.store.get_event_fingerprint,
+        )
+        self.context = ConversationContextService(
+            max_contexts=self.memory_config.max_contexts,
+            lock_stripes=self.memory_config.lock_stripes,
+            event_loader=self.store.load_call_events,
+            context_lister=self.store.list_call_contexts,
+            unique_tenant_resolver=self.store.resolve_unique_call_tenant,
+        )
         self.policies = PolicyRegistry(get_default_policies())
         self.orchestrator = VerificationOrchestrator()
         self.alerts = AlertService(self.store)
@@ -50,7 +62,7 @@ class SentinelPipeline:
         self._hydrate_from_store()
 
     def _hydrate_from_store(self) -> None:
-        """Reload persisted policies and events on startup."""
+        """Reload persisted policies and bounded recent events on startup."""
         persisted_policies = self.store.load_all_policies()
         if persisted_policies:
             for p in persisted_policies:
@@ -59,20 +71,17 @@ class SentinelPipeline:
             for p in self.policies.list_policies():
                 self.store.save_policy(p)
 
-        events = self.store.load_all_events()
-        if events:
-            for ev in events:
-                self.ingestion.register_existing_event(ev)
-            self.context.add_events(events)
+        recent_events = self.store.load_recent_events(limit=self.memory_config.max_fingerprints)
+        for ev in recent_events:
+            self.ingestion.register_existing_event(ev)
 
     async def ingest_and_verify(
         self, raw_events: list[dict[str, Any]]
     ) -> tuple[IngestionResult, list[Finding]]:
         """Validate, reconstruct context, verify policies, alert, and persist."""
         t0 = time.perf_counter()
-        res, accepted = self.ingestion.ingest_batch(raw_events)
+        res, accepted, reservations = self.ingestion.reserve_batch(raw_events)
 
-        self.metrics["events_ingested"] += res.accepted_count
         self.metrics["duplicates_skipped"] += res.duplicate_count
         self.metrics["quarantined_count"] += res.quarantined_count
 
@@ -91,8 +100,14 @@ class SentinelPipeline:
         if not accepted:
             return res, []
 
-        for ev in accepted:
-            self.store.save_event(ev)
+        try:
+            self.store.save_events_batch(accepted, fingerprints=[fp for _, fp in reservations])
+        except Exception:
+            self.ingestion.rollback_reservations(reservations)
+            raise
+
+        self.ingestion.commit_reservations(reservations)
+        self.metrics["events_ingested"] += res.accepted_count
 
         updated_contexts = self.context.add_events(accepted)
         for ctx in updated_contexts:

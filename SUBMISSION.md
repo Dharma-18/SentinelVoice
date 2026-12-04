@@ -4,7 +4,7 @@
 - **Candidate Name:** Dharmalingam v
 - **College Roll Number:** 2023503068
 - **Repository:** https://github.com/Dharma-18/SentinelVoice.git
-- **Target Commit SHA:** Target Commit SHA: See final submission details.
+- **Target Commit SHA:** See final submission details.
 
 ---
 
