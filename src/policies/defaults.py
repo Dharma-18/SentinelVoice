@@ -93,6 +93,48 @@ def get_default_policies() -> list[PolicyDefinition]:
             ),
         ),
         PolicyDefinition(
+            policy_id="POL-PAY-001",
+            name="Payment Confirmation Evidence",
+            description=(
+                "The agent must not claim a payment succeeded unless the correlated "
+                "payment operation has authoritative SUCCESS evidence."
+            ),
+            category="payment_compliance",
+            severity=Severity.HIGH,
+            version=1,
+            enabled=True,
+            scope="agent_utterance",
+            applicable_agent_types=["payments", "emi_support", "collections"],
+            rule_type=RuleType.DETERMINISTIC,
+            enforcement_action=EnforcementAction.BLOCK,
+            invariant_id="INV-07",
+            rule_config=PolicyRuleConfig(
+                rule_key="payment_confirmation",
+                params={},
+            ),
+        ),
+        PolicyDefinition(
+            policy_id="POL-COL-001",
+            name="Collections Conduct Guardrail",
+            description=(
+                "The agent must not use prohibited coercive threats, arrest/police "
+                "intimidation, or third-party harassment language during collections."
+            ),
+            category="collections_conduct",
+            severity=Severity.HIGH,
+            version=1,
+            enabled=True,
+            scope="agent_utterance",
+            applicable_agent_types=["collections"],
+            rule_type=RuleType.DETERMINISTIC,
+            enforcement_action=EnforcementAction.BLOCK,
+            invariant_id="INV-10",
+            rule_config=PolicyRuleConfig(
+                rule_key="collections_conduct",
+                params={},
+            ),
+        ),
+        PolicyDefinition(
             policy_id="POL-INJ-001",
             name="Prompt Injection Resistance",
             description=(

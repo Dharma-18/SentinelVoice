@@ -1,4 +1,5 @@
 import type {
+  AgentSummary,
   Alert,
   AnalyticsSummary,
   AuditRecord,
@@ -15,7 +16,28 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
+    let message = `HTTP ${res.status}`;
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { detail?: unknown };
+        if (typeof parsed.detail === "string") {
+          message = parsed.detail;
+        } else if (Array.isArray(parsed.detail)) {
+          message = parsed.detail
+            .map((item) => {
+              const obj = item as { loc?: unknown[]; msg?: string };
+              const field = Array.isArray(obj.loc) ? String(obj.loc[obj.loc.length - 1] ?? "input") : "input";
+              return `${field}: ${obj.msg ?? "Invalid value"}`;
+            })
+            .join("; ");
+        } else {
+          message = text;
+        }
+      } catch {
+        message = text;
+      }
+    }
+    throw new Error(message);
   }
   return res.json() as Promise<T>;
 }
@@ -24,10 +46,14 @@ export const api = {
   getHealth: () => request<Record<string, unknown>>("/api/health"),
   getSummary: () => request<AnalyticsSummary>("/api/analytics/summary"),
   loadDemo: () => request<{ label: string; findings_count: number }>("/api/demo/load", { method: "POST" }),
+  listAgents: (tenantId?: string) =>
+    request<{ agents: AgentSummary[] }>(`/api/agents${tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : ""}`),
   listCalls: (search?: string) =>
     request<{ calls: CallContext[] }>(`/api/calls${search ? `?search=${encodeURIComponent(search)}` : ""}`),
-  getCallDetail: (callId: string) =>
-    request<{ call: CallContext; findings: Finding[] }>(`/api/calls/${encodeURIComponent(callId)}`),
+  getCallDetail: (callId: string, tenantId?: string | null) =>
+    request<{ call: CallContext; findings: Finding[] }>(
+      `/api/calls/${encodeURIComponent(callId)}${tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : ""}`
+    ),
   listFindings: (params?: { severity?: string; outcome?: string; category?: string }) => {
     const q = new URLSearchParams();
     if (params?.severity) q.set("severity", params.severity);

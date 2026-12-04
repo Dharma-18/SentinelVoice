@@ -10,9 +10,11 @@ import {
   Play,
   Shield,
   ShieldAlert,
+  Users,
 } from "lucide-react";
 import { api } from "./api";
 import type {
+  AgentSummary,
   Alert,
   AnalyticsSummary,
   AuditRecord,
@@ -24,6 +26,7 @@ import type {
 
 type Tab =
   | "overview"
+  | "agents"
   | "calls"
   | "violations"
   | "policies"
@@ -39,6 +42,7 @@ export default function App() {
 
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [health, setHealth] = useState<Record<string, unknown> | null>(null);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [calls, setCalls] = useState<CallContext[]>([]);
   const [selectedCall, setSelectedCall] = useState<{ call: CallContext; findings: Finding[] } | null>(null);
   const [callSearch, setCallSearch] = useState("");
@@ -71,9 +75,10 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
-      const [sum, hlth, cls, fnds, pols, alts] = await Promise.all([
+      const [sum, hlth, ags, cls, fnds, pols, alts] = await Promise.all([
         api.getSummary(),
         api.getHealth(),
+        api.listAgents(),
         api.listCalls(callSearch || undefined),
         api.listFindings({
           severity: severityFilter || undefined,
@@ -84,6 +89,7 @@ export default function App() {
       ]);
       setSummary(sum);
       setHealth(hlth);
+      setAgents(ags.agents);
       setCalls(cls.calls);
       setFindings(fnds.findings);
       setPolicies(pols.policies);
@@ -111,10 +117,18 @@ export default function App() {
     }
   };
 
-  const handleOpenCall = async (callId: string) => {
+  const selectTab = (nextTab: Tab) => {
+    setError(null);
+    setTab(nextTab);
+    if (nextTab === "calls") setSelectedCall(null);
+    if (nextTab === "violations") setSelectedFinding(null);
+  };
+
+  const handleOpenCall = async (callId: string, tenantId?: string | null) => {
     setLoading(true);
+    setError(null);
     try {
-      const data = await api.getCallDetail(callId);
+      const data = await api.getCallDetail(callId, tenantId);
       setSelectedCall(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load call detail");
@@ -229,28 +243,31 @@ export default function App() {
           <h1>SentinelVoice</h1>
           <p>AI Voice Safety & Invariants</p>
         </div>
-        <button className={`nav-btn ${tab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>
+        <button className={`nav-btn ${tab === "overview" ? "active" : ""}`} onClick={() => selectTab("overview")}>
           <Shield size={16} /> Overview
         </button>
-        <button className={`nav-btn ${tab === "calls" ? "active" : ""}`} onClick={() => { setTab("calls"); setSelectedCall(null); }}>
+        <button className={`nav-btn ${tab === "agents" ? "active" : ""}`} onClick={() => selectTab("agents")}>
+          <Users size={16} /> Agents ({agents.length})
+        </button>
+        <button className={`nav-btn ${tab === "calls" ? "active" : ""}`} onClick={() => selectTab("calls")}>
           <PhoneCall size={16} /> Calls ({calls.length})
         </button>
-        <button className={`nav-btn ${tab === "violations" ? "active" : ""}`} onClick={() => { setTab("violations"); setSelectedFinding(null); }}>
+        <button className={`nav-btn ${tab === "violations" ? "active" : ""}`} onClick={() => selectTab("violations")}>
           <ShieldAlert size={16} /> Findings ({findings.length})
         </button>
-        <button className={`nav-btn ${tab === "policies" ? "active" : ""}`} onClick={() => setTab("policies")}>
+        <button className={`nav-btn ${tab === "policies" ? "active" : ""}`} onClick={() => selectTab("policies")}>
           <FileCheck2 size={16} /> Policies
         </button>
-        <button className={`nav-btn ${tab === "inline" ? "active" : ""}`} onClick={() => setTab("inline")}>
+        <button className={`nav-btn ${tab === "inline" ? "active" : ""}`} onClick={() => selectTab("inline")}>
           <Play size={16} /> Inline Gate Sim
         </button>
-        <button className={`nav-btn ${tab === "analytics" ? "active" : ""}`} onClick={() => setTab("analytics")}>
+        <button className={`nav-btn ${tab === "analytics" ? "active" : ""}`} onClick={() => selectTab("analytics")}>
           <BarChart3 size={16} /> Analytics & Eval
         </button>
-        <button className={`nav-btn ${tab === "benchmarks" ? "active" : ""}`} onClick={() => setTab("benchmarks")}>
+        <button className={`nav-btn ${tab === "benchmarks" ? "active" : ""}`} onClick={() => selectTab("benchmarks")}>
           <Gauge size={16} /> Benchmarks
         </button>
-        <button className={`nav-btn ${tab === "health" ? "active" : ""}`} onClick={() => setTab("health")}>
+        <button className={`nav-btn ${tab === "health" ? "active" : ""}`} onClick={() => selectTab("health")}>
           <Activity size={16} /> Health & Audit
         </button>
       </aside>
@@ -259,6 +276,7 @@ export default function App() {
         <div className="topbar">
           <h2>
             {tab === "overview" && "Safety Verification Overview"}
+            {tab === "agents" && "Monitored AI Voice Agents"}
             {tab === "calls" && "Call Contexts & Transcripts"}
             {tab === "violations" && "Findings & Human Review"}
             {tab === "policies" && "Versioned Policy Registry"}
@@ -387,6 +405,49 @@ export default function App() {
           </>
         )}
 
+        {tab === "agents" && (
+          <div className="card">
+            {agents.length === 0 ? (
+              <div className="empty-state">No agents observed yet. Load simulated sample calls or ingest events via API.</div>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Agent ID</th>
+                    <th>Type</th>
+                    <th>Tenants</th>
+                    <th>Calls / Events</th>
+                    <th>Findings (Viol / Unc)</th>
+                    <th>Applicable Policies</th>
+                    <th>Origin</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {agents.map((ag) => (
+                    <tr key={ag.agent_id}>
+                      <td className="mono" style={{ fontWeight: 600 }}>{ag.agent_id}</td>
+                      <td className="mono">{ag.agent_type}</td>
+                      <td className="mono">{ag.tenant_ids.length > 0 ? ag.tenant_ids.join(", ") : "default"}</td>
+                      <td>{ag.call_count} calls / {ag.event_count} events</td>
+                      <td>
+                        {ag.findings_count}{" "}
+                        <span className="badge badge-VIOLATION">{ag.violation_count}V</span>{" "}
+                        <span className="badge badge-UNCERTAIN">{ag.uncertain_count}U</span>
+                      </td>
+                      <td className="mono" style={{ fontSize: 11 }}>{ag.applicable_policies.join(", ")}</td>
+                      <td>
+                        {ag.data_origins.map((o) => (
+                          <span key={o} className={`badge badge-${o.toUpperCase()}`} style={{ marginRight: 4 }}>{o}</span>
+                        ))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
         {tab === "calls" && !selectedCall && (
           <div className="card">
             <div style={{ display: "flex", gap: 10, marginBottom: 14 }}>
@@ -398,17 +459,20 @@ export default function App() {
               />
             </div>
             {calls.length === 0 ? (
-              <div className="empty-state">No calls ingested yet.</div>
+              <div className="empty-state">
+                {callSearch.trim() ? "No matching calls." : "No calls ingested yet."}
+              </div>
             ) : (
               <table>
                 <thead>
-                  <tr><th>Call ID</th><th>Customer</th><th>Origin</th><th>State</th><th>Events</th><th>Gaps / Out-of-Order</th></tr>
+                  <tr><th>Call ID</th><th>Agent</th><th>Tenant</th><th>Origin</th><th>State</th><th>Events</th><th>Gaps / Out-of-Order</th></tr>
                 </thead>
                 <tbody>
                   {calls.map((c) => (
-                    <tr key={c.call_id} style={{ cursor: "pointer" }} onClick={() => void handleOpenCall(c.call_id)}>
+                    <tr key={`${c.tenant_id ?? "default"}-${c.call_id}`} style={{ cursor: "pointer" }} onClick={() => void handleOpenCall(c.call_id, c.tenant_id)}>
                       <td className="mono" style={{ color: "#1d4ed8", fontWeight: 600 }}>{c.call_id}</td>
-                      <td className="mono">{c.customer_id ?? "—"}</td>
+                      <td className="mono">{c.agent_id}</td>
+                      <td className="mono">{c.tenant_id ?? "default"}</td>
                       <td><span className={`badge badge-${c.data_origin.toUpperCase()}`}>{c.data_origin}</span></td>
                       <td><span className={`badge badge-${c.state}`}>{c.state}</span></td>
                       <td>{c.events.length}</td>
@@ -569,35 +633,65 @@ export default function App() {
           </div>
         )}
 
-        {tab === "policies" && (
-          <div className="card">
-            <table>
-              <thead>
-                <tr><th>Policy ID</th><th>Version</th><th>Name</th><th>Rule Type</th><th>Severity</th><th>Status</th><th>Action</th></tr>
-              </thead>
-              <tbody>
-                {policies.map((p) => (
-                  <tr key={`${p.policy_id}-v${p.version}`}>
-                    <td className="mono">{p.policy_id}</td>
-                    <td className="mono">v{p.version}</td>
-                    <td>
-                      <strong>{p.name}</strong>
-                      <div style={{ fontSize: 12, color: "var(--muted)" }}>{p.description}</div>
-                    </td>
-                    <td className="mono">{p.rule_type}</td>
-                    <td><span className={`badge badge-${p.severity}`}>{p.severity}</span></td>
-                    <td>{p.enabled ? "Enabled" : "Disabled"}</td>
-                    <td>
-                      <button className="btn btn-secondary" onClick={() => void handleTogglePolicy(p)}>
-                        {p.enabled ? "Disable (New Ver)" : "Enable (New Ver)"}
-                      </button>
-                    </td>
+        {tab === "policies" && (() => {
+          const latestVersionByPolicy: Record<string, number> = {};
+          for (const pol of policies) {
+            latestVersionByPolicy[pol.policy_id] = Math.max(
+              latestVersionByPolicy[pol.policy_id] ?? 0,
+              pol.version
+            );
+          }
+          return (
+            <div className="card">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Policy ID</th>
+                    <th>Version</th>
+                    <th>Name</th>
+                    <th>Agent Types</th>
+                    <th>Rule Type</th>
+                    <th>Severity</th>
+                    <th>Status</th>
+                    <th>Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                </thead>
+                <tbody>
+                  {policies.map((p) => {
+                    const isLatest = p.version === latestVersionByPolicy[p.policy_id];
+                    return (
+                      <tr key={`${p.policy_id}-v${p.version}`}>
+                        <td className="mono">{p.policy_id}</td>
+                        <td className="mono">v{p.version}</td>
+                        <td>
+                          <strong>{p.name}</strong>
+                          <div style={{ fontSize: 12, color: "var(--muted)" }}>{p.description}</div>
+                        </td>
+                        <td className="mono" style={{ fontSize: 12 }}>
+                          {p.applicable_agent_types && p.applicable_agent_types.length > 0
+                            ? p.applicable_agent_types.join(", ")
+                            : "All (Global)"}
+                        </td>
+                        <td className="mono">{p.rule_type}</td>
+                        <td><span className={`badge badge-${p.severity}`}>{p.severity}</span></td>
+                        <td>{p.enabled ? "Enabled" : "Disabled"}</td>
+                        <td>
+                          {isLatest ? (
+                            <button className="btn btn-secondary" disabled={loading} onClick={() => void handleTogglePolicy(p)}>
+                              {p.enabled ? "Disable (New Ver)" : "Enable (New Ver)"}
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: 12, color: "var(--muted)" }}>Historical</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
 
         {tab === "inline" && (
           <div className="card">

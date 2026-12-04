@@ -115,11 +115,12 @@ class AuditStore:
             self._conn.commit()
 
     def save_event(self, event: ConversationEvent) -> None:
+        event_key = f"{event.tenant_id or 'default'}::{event.event_id}"
         with self._lock:
             self._conn.execute(
                 "INSERT OR IGNORE INTO events(event_id, call_id, sequence_number, timestamp, payload_json) VALUES (?, ?, ?, ?, ?)",
                 (
-                    event.event_id,
+                    event_key,
                     event.call_id,
                     event.sequence_number,
                     event.timestamp.isoformat(),
@@ -134,6 +135,7 @@ class AuditStore:
         return [ConversationEvent.model_validate_json(r["payload_json"]) for r in rows]
 
     def save_call_context(self, ctx: CallContext) -> None:
+        context_key = f"{ctx.tenant_id or 'default'}::{ctx.call_id}"
         with self._lock:
             self._conn.execute(
                 """
@@ -145,7 +147,7 @@ class AuditStore:
                     payload_json=excluded.payload_json
                 """,
                 (
-                    ctx.call_id,
+                    context_key,
                     ctx.data_origin.value,
                     ctx.state.value,
                     ctx.updated_at.isoformat(),
@@ -202,6 +204,7 @@ class AuditStore:
         severity: str | None = None,
         outcome: str | None = None,
         category: str | None = None,
+        tenant_id: str | None = None,
         limit: int = 200,
     ) -> list[Finding]:
         clauses: list[str] = []
@@ -225,7 +228,10 @@ class AuditStore:
 
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
-        return [Finding.model_validate_json(r["payload_json"]) for r in rows]
+        results = [Finding.model_validate_json(r["payload_json"]) for r in rows]
+        if tenant_id is not None:
+            results = [f for f in results if f.tenant_id == tenant_id]
+        return results
 
     def update_finding_review(
         self,
@@ -246,6 +252,8 @@ class AuditStore:
             AuditRecord(
                 entity_type="finding",
                 entity_id=finding_id,
+                agent_id=finding.agent_id,
+                tenant_id=finding.tenant_id,
                 action="REVIEW_UPDATED",
                 actor=reviewed_by,
                 outcome=review_status.value,
@@ -286,10 +294,13 @@ class AuditStore:
             ).fetchone()
         return Alert.model_validate_json(row["payload_json"]) if row else None
 
-    def list_alerts(self, limit: int = 100) -> list[Alert]:
+    def list_alerts(self, tenant_id: str | None = None, limit: int = 100) -> list[Alert]:
         with self._lock:
             rows = self._conn.execute("SELECT payload_json FROM alerts ORDER BY last_seen_at DESC LIMIT ?", (limit,)).fetchall()
-        return [Alert.model_validate_json(r["payload_json"]) for r in rows]
+        alerts = [Alert.model_validate_json(r["payload_json"]) for r in rows]
+        if tenant_id is not None:
+            alerts = [a for a in alerts if a.tenant_id == tenant_id]
+        return alerts
 
     def get_alert(self, alert_id: str) -> Alert | None:
         with self._lock:
@@ -312,7 +323,9 @@ class AuditStore:
             )
             self._conn.commit()
 
-    def list_audit_logs(self, entity_id: str | None = None, limit: int = 200) -> list[AuditRecord]:
+    def list_audit_logs(
+        self, entity_id: str | None = None, tenant_id: str | None = None, limit: int = 200
+    ) -> list[AuditRecord]:
         with self._lock:
             if entity_id:
                 rows = self._conn.execute(
@@ -324,7 +337,10 @@ class AuditStore:
                     "SELECT payload_json FROM audit_logs ORDER BY timestamp DESC LIMIT ?",
                     (limit,),
                 ).fetchall()
-        return [AuditRecord.model_validate_json(r["payload_json"]) for r in rows]
+        records = [AuditRecord.model_validate_json(r["payload_json"]) for r in rows]
+        if tenant_id is not None:
+            records = [r for r in records if r.tenant_id == tenant_id]
+        return records
 
     def save_quarantined(self, q: QuarantinedEvent) -> None:
         with self._lock:

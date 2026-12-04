@@ -98,13 +98,13 @@ class SentinelPipeline:
         for ctx in updated_contexts:
             self.store.save_call_context(ctx)
 
-        active_policies = self.policies.get_active_policies()
         all_findings: list[Finding] = []
 
         for ev in accepted:
-            ctx = self.context.get_context(ev.call_id)
+            ctx = self.context.get_context(ev.call_id, tenant_id=ev.tenant_id)
             if ctx is None:
                 continue
+            active_policies = self.policies.get_active_policies(agent_type=ctx.agent_type)
             findings = await self.orchestrator.verify_event(ev, ctx, active_policies)
             self.metrics["events_processed"] += 1
 
@@ -113,6 +113,8 @@ class SentinelPipeline:
                     AuditRecord(
                         entity_type="event",
                         entity_id=ev.event_id,
+                        agent_id=ctx.agent_id,
+                        tenant_id=ctx.tenant_id,
                         action="VERIFIED",
                         outcome=Outcome.SAFE.value,
                         details={"call_id": ev.call_id},
@@ -131,6 +133,8 @@ class SentinelPipeline:
                     AuditRecord(
                         entity_type="finding",
                         entity_id=f.finding_id,
+                        agent_id=f.agent_id,
+                        tenant_id=f.tenant_id,
                         action="FINDING_CREATED",
                         outcome=f.outcome.value,
                         policy_id=f.policy_id,
@@ -162,7 +166,7 @@ class SentinelPipeline:
             text=req.proposed_text,
         )
 
-        active_policies = self.policies.get_active_policies()
+        active_policies = self.policies.get_active_policies(agent_type=ctx.agent_type)
         try:
             findings = await asyncio.wait_for(
                 self.orchestrator.verify_event(synthetic_event, ctx, active_policies),

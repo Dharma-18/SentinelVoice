@@ -24,6 +24,7 @@ class ToolResult(BaseModel):
     """Authoritative outcome from an external tool or backend API."""
 
     tool_name: str = Field(..., min_length=1, max_length=128)
+    operation_id: str | None = Field(default=None, max_length=128)
     status: ToolStatus
     payload: dict[str, Any] = Field(default_factory=dict)
     error_code: str | None = None
@@ -35,6 +36,10 @@ class ConversationEvent(BaseModel):
 
     event_id: str = Field(..., min_length=1, max_length=128)
     call_id: str = Field(..., min_length=1, max_length=128)
+    agent_id: str = Field(default="default-agent", min_length=1, max_length=128)
+    agent_type: str | None = Field(default=None, max_length=64)
+    tenant_id: str | None = Field(default=None, max_length=128)
+    operation_id: str | None = Field(default=None, max_length=128)
     sequence_number: int = Field(..., ge=0)
     timestamp: datetime
     speaker: Speaker
@@ -91,6 +96,9 @@ class CallContext(BaseModel):
     """Reconstructed, isolated conversation state for a single call_id (INV-01)."""
 
     call_id: str
+    agent_id: str = Field(default="default-agent", min_length=1, max_length=128)
+    agent_type: str | None = Field(default=None, max_length=64)
+    tenant_id: str | None = None
     customer_id: str | None = None
     state: CallProcessingState = Field(default=CallProcessingState.ACTIVE)
     events: list[ConversationEvent] = Field(default_factory=list)

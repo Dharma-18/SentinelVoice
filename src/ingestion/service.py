@@ -25,8 +25,12 @@ class IngestionService:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._seen_fingerprints: dict[str, str] = {}
+        self._seen_fingerprints: dict[tuple[str, str], str] = {}
         self._quarantined: list[QuarantinedEvent] = []
+
+    @staticmethod
+    def _idempotency_key(event: ConversationEvent) -> tuple[str, str]:
+        return (event.tenant_id or "default", event.event_id)
 
     def ingest_batch(self, raw_events: list[dict[str, Any]]) -> tuple[IngestionResult, list[ConversationEvent]]:
         """Validate a batch of raw event dicts, returning summary and accepted events."""
@@ -61,8 +65,9 @@ class IngestionService:
                 continue
 
             fingerprint = _payload_fingerprint(event)
+            idem_key = self._idempotency_key(event)
             with self._lock:
-                existing_fp = self._seen_fingerprints.get(event.event_id)
+                existing_fp = self._seen_fingerprints.get(idem_key)
                 if existing_fp is not None:
                     if existing_fp == fingerprint:
                         result.duplicate_count += 1
@@ -79,7 +84,7 @@ class IngestionService:
                         result.quarantined_count += 1
                     continue
 
-                self._seen_fingerprints[event.event_id] = fingerprint
+                self._seen_fingerprints[idem_key] = fingerprint
                 result.accepted_count += 1
                 result.accepted_event_ids.append(event.event_id)
                 accepted_events.append(event)
@@ -94,4 +99,4 @@ class IngestionService:
     def register_existing_event(self, event: ConversationEvent) -> None:
         """Seed idempotency index from persisted events on startup."""
         with self._lock:
-            self._seen_fingerprints[event.event_id] = _payload_fingerprint(event)
+            self._seen_fingerprints[self._idempotency_key(event)] = _payload_fingerprint(event)

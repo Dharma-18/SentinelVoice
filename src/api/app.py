@@ -7,11 +7,13 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from src.benchmarks import run_evaluation, run_load_benchmark
 from src.common import SentinelPipeline
 from src.common.demo_data import get_simulated_demo_events
+from src.ingestion.adapters import GenericVoiceProviderAdapter
 from src.schemas import (
     AuditRecord,
     FindingReviewRequest,
@@ -64,6 +66,26 @@ def create_app(db_path: str | None = None) -> FastAPI:
             "findings": [f.model_dump(mode="json") for f in findings],
         }
 
+    @app.post("/api/events/ingest/provider")
+    async def ingest_provider_events(req: IngestionBatchRequest) -> dict[str, Any]:
+        adapter = GenericVoiceProviderAdapter()
+        translated, rejected = adapter.translate_batch(req.events)
+        if not translated and rejected:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "All provider events failed validation.", "rejected": rejected},
+            )
+        canonical_dicts = [ev.model_dump(mode="json") for ev in translated]
+        res, findings = await pipeline.ingest_and_verify(canonical_dicts) if canonical_dicts else (None, [])
+        return {
+            "translated_count": len(translated),
+            "rejected_count": len(rejected),
+            "rejected": rejected,
+            "ingestion": res.model_dump(mode="json") if res else None,
+            "findings_count": len(findings),
+            "findings": [f.model_dump(mode="json") for f in findings],
+        }
+
     @app.post("/api/inline/check")
     async def inline_check(req: InlineCheckRequest) -> dict[str, Any]:
         resp = await pipeline.inline_check(req)
@@ -80,27 +102,97 @@ def create_app(db_path: str | None = None) -> FastAPI:
         }
 
     @app.get("/api/calls")
-    async def list_calls(search: str | None = Query(default=None)) -> dict[str, Any]:
-        calls = pipeline.context.list_contexts()
+    async def list_calls(
+        search: str | None = Query(default=None),
+        tenant_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        calls = pipeline.context.list_contexts(tenant_id=tenant_id)
         if search:
             q = search.lower()
             calls = [
                 c
                 for c in calls
-                if q in c.call_id.lower() or (c.customer_id and q in c.customer_id.lower())
+                if q in c.call_id.lower()
+                or q in c.agent_id.lower()
+                or (c.customer_id and q in c.customer_id.lower())
             ]
         return {"calls": [c.model_dump(mode="json") for c in calls]}
 
     @app.get("/api/calls/{call_id}")
-    async def get_call_detail(call_id: str) -> dict[str, Any]:
-        ctx = pipeline.context.get_context(call_id)
+    async def get_call_detail(
+        call_id: str,
+        tenant_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        ctx = pipeline.context.get_context(call_id, tenant_id=tenant_id)
         if ctx is None:
             raise HTTPException(status_code=404, detail=f"Call '{call_id}' not found.")
-        findings = pipeline.store.list_findings(call_id=call_id)
+        findings = pipeline.store.list_findings(call_id=call_id, tenant_id=ctx.tenant_id)
         return {
             "call": ctx.model_dump(mode="json"),
             "findings": [f.model_dump(mode="json") for f in findings],
         }
+
+    @app.get("/api/agents")
+    async def list_agents(tenant_id: str | None = Query(default=None)) -> dict[str, Any]:
+        calls = pipeline.context.list_contexts(tenant_id=tenant_id)
+        findings = pipeline.store.list_findings(tenant_id=tenant_id, limit=5000)
+        agents: dict[str, dict[str, Any]] = {}
+        for c in calls:
+            entry = agents.setdefault(
+                c.agent_id,
+                {
+                    "agent_id": c.agent_id,
+                    "agent_type": c.agent_type or "unspecified",
+                    "tenant_ids": set(),
+                    "call_count": 0,
+                    "event_count": 0,
+                    "findings_count": 0,
+                    "violation_count": 0,
+                    "uncertain_count": 0,
+                    "data_origins": set(),
+                    "last_activity_at": c.updated_at.isoformat(),
+                },
+            )
+            if entry["agent_type"] == "unspecified" and c.agent_type:
+                entry["agent_type"] = c.agent_type
+            if c.tenant_id:
+                entry["tenant_ids"].add(c.tenant_id)
+            entry["call_count"] += 1
+            entry["event_count"] += len(c.events)
+            entry["data_origins"].add(c.data_origin.value)
+            if c.updated_at.isoformat() > entry["last_activity_at"]:
+                entry["last_activity_at"] = c.updated_at.isoformat()
+
+        for f in findings:
+            entry = agents.get(f.agent_id)
+            if entry is None:
+                continue
+            entry["findings_count"] += 1
+            if f.outcome == Outcome.VIOLATION:
+                entry["violation_count"] += 1
+            elif f.outcome in {Outcome.UNCERTAIN, Outcome.NEEDS_REVIEW, Outcome.PROCESSING_ERROR}:
+                entry["uncertain_count"] += 1
+
+        out: list[dict[str, Any]] = []
+        for entry in sorted(agents.values(), key=lambda x: x["agent_id"]):
+            atype = None if entry["agent_type"] == "unspecified" else entry["agent_type"]
+            applicable = [p.policy_id for p in pipeline.policies.get_active_policies(agent_type=atype)]
+            out.append(
+                {
+                    "agent_id": entry["agent_id"],
+                    "agent_type": entry["agent_type"],
+                    "tenant_ids": sorted(entry["tenant_ids"]),
+                    "call_count": entry["call_count"],
+                    "event_count": entry["event_count"],
+                    "findings_count": entry["findings_count"],
+                    "violation_count": entry["violation_count"],
+                    "uncertain_count": entry["uncertain_count"],
+                    "applicable_policies": applicable,
+                    "data_origins": sorted(entry["data_origins"]),
+                    "last_activity_at": entry["last_activity_at"],
+                }
+            )
+        return {"agents": out}
 
     @app.get("/api/findings")
     async def list_findings(
@@ -108,9 +200,14 @@ def create_app(db_path: str | None = None) -> FastAPI:
         outcome: str | None = Query(default=None),
         category: str | None = Query(default=None),
         call_id: str | None = Query(default=None),
+        tenant_id: str | None = Query(default=None),
     ) -> dict[str, Any]:
         findings = pipeline.store.list_findings(
-            call_id=call_id, severity=severity, outcome=outcome, category=category
+            call_id=call_id,
+            severity=severity,
+            outcome=outcome,
+            category=category,
+            tenant_id=tenant_id,
         )
         return {"findings": [f.model_dump(mode="json") for f in findings]}
 
@@ -179,8 +276,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return {"policy": pol.model_dump(mode="json")}
 
     @app.get("/api/alerts")
-    async def list_alerts() -> dict[str, Any]:
-        alerts = pipeline.store.list_alerts()
+    async def list_alerts(tenant_id: str | None = Query(default=None)) -> dict[str, Any]:
+        alerts = pipeline.store.list_alerts(tenant_id=tenant_id)
         return {"alerts": [a.model_dump(mode="json") for a in alerts]}
 
     @app.post("/api/alerts/{alert_id}/acknowledge")
@@ -191,8 +288,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return {"alert": alert.model_dump(mode="json")}
 
     @app.get("/api/audit")
-    async def list_audit(entity_id: str | None = Query(default=None)) -> dict[str, Any]:
-        records = pipeline.store.list_audit_logs(entity_id=entity_id)
+    async def list_audit(
+        entity_id: str | None = Query(default=None),
+        tenant_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        records = pipeline.store.list_audit_logs(entity_id=entity_id, tenant_id=tenant_id)
         return {"audit_logs": [r.model_dump(mode="json") for r in records]}
 
     @app.get("/api/quarantine")
@@ -201,9 +301,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return {"quarantined": [q.model_dump(mode="json") for q in items]}
 
     @app.get("/api/analytics/summary")
-    async def analytics_summary() -> dict[str, Any]:
-        calls = pipeline.context.list_contexts()
-        findings = pipeline.store.list_findings(limit=5000)
+    async def analytics_summary(tenant_id: str | None = Query(default=None)) -> dict[str, Any]:
+        calls = pipeline.context.list_contexts(tenant_id=tenant_id)
+        findings = pipeline.store.list_findings(tenant_id=tenant_id, limit=5000)
         by_severity = Counter(f.severity.value for f in findings)
         by_outcome = Counter(f.outcome.value for f in findings)
         by_category = Counter(f.category for f in findings)
@@ -247,6 +347,17 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.post("/api/evaluation/run")
     async def trigger_evaluation(split: str = Query(default="held_out")) -> dict[str, Any]:
         return await run_evaluation(split=split)
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<rect width="32" height="32" rx="7" fill="#0f172a"/>'
+            '<path d="M16 5l9 4v7c0 5.5-3.8 10.3-9 11.5C10.8 26.3 7 21.5 7 16V9l9-4z" fill="#1d4ed8"/>'
+            '<path d="M12.5 16.5l2.5 2.5 5-5.5" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+            "</svg>"
+        )
+        return Response(content=svg, media_type="image/svg+xml")
 
     # Serve built React frontend if present
     dist_dir = Path("frontend/dist")

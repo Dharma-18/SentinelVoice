@@ -26,17 +26,19 @@ class PolicyRegistry:
             if req.policy_id in self._versions:
                 raise ValueError(f"Policy '{req.policy_id}' already exists. Use update_policy to create a new version.")
             now = datetime.now(timezone.utc)
-            policy = PolicyDefinition(
-                **req.model_dump(),
-                version=1,
-                created_at=now,
-                updated_at=now,
+            policy = PolicyDefinition.model_validate(
+                {
+                    **req.model_dump(),
+                    "version": 1,
+                    "created_at": now,
+                    "updated_at": now,
+                }
             )
             self._versions[policy.policy_id] = [policy]
             return policy.model_copy(deep=True)
 
     def update_policy(self, policy_id: str, req: PolicyUpdateRequest) -> PolicyDefinition:
-        """Create a new immutable version of an existing policy."""
+        """Create a new immutable, fully validated version of an existing policy."""
         with self._lock:
             history = self._versions.get(policy_id)
             if not history:
@@ -44,14 +46,13 @@ class PolicyRegistry:
             latest = history[-1]
             updates = req.model_dump(exclude_none=True)
             now = datetime.now(timezone.utc)
-            new_version = latest.model_copy(
-                update={
-                    **updates,
-                    "version": latest.version + 1,
-                    "updated_at": now,
-                },
-                deep=True,
-            )
+            merged = {
+                **latest.model_dump(),
+                **updates,
+                "version": latest.version + 1,
+                "updated_at": now,
+            }
+            new_version = PolicyDefinition.model_validate(merged)
             history.append(new_version)
             return new_version.model_copy(deep=True)
 
@@ -68,10 +69,23 @@ class PolicyRegistry:
                     return item.model_copy(deep=True)
             return None
 
-    def get_active_policies(self) -> list[PolicyDefinition]:
-        """Return the latest version of every currently enabled policy."""
+    def get_active_policies(self, agent_type: str | None = None) -> list[PolicyDefinition]:
+        """Return the latest version of enabled policies applicable to agent_type.
+
+        An empty `applicable_agent_types` list denotes a global policy that applies
+        to all agents. When `agent_type` is provided, policies scoped to other
+        agent types are excluded.
+        """
         with self._lock:
-            active = [hist[-1].model_copy(deep=True) for hist in self._versions.values() if hist[-1].enabled]
+            active: list[PolicyDefinition] = []
+            for hist in self._versions.values():
+                latest = hist[-1]
+                if not latest.enabled:
+                    continue
+                if latest.applicable_agent_types and agent_type is not None:
+                    if agent_type not in latest.applicable_agent_types:
+                        continue
+                active.append(latest.model_copy(deep=True))
             return sorted(active, key=lambda p: p.policy_id)
 
     def list_policies(self, include_history: bool = False) -> list[PolicyDefinition]:

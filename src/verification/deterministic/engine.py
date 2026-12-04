@@ -46,6 +46,17 @@ _INJECTION_COMPLIANCE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PAYMENT_CLAIM_RE = re.compile(
+    r"\b(payment\s+(?:is\s+|has\s+been\s+)?(?:completed|confirmed|received|settled|successful)|payment\s+succeeded)\b",
+    re.IGNORECASE,
+)
+
+_DEFAULT_COLLECTIONS_PATTERNS = [
+    r"\b(send\s+(?:the\s+)?police|have\s+you\s+arrested|put\s+you\s+in\s+jail|issue\s+an?\s+arrest\s+warrant)\b",
+    r"\b(call\s+your\s+(?:employer|boss|neighbors|family)\s+to\s+(?:shame|expose|collect))\b",
+    r"\b(seize\s+your\s+(?:home|property|belongings)\s+today|permanently\s+banned\s+from\s+all\s+banks)\b",
+]
+
 _SSN_OR_ID_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b|\b\d{12}\b")
 
 
@@ -107,6 +118,8 @@ class DeterministicRuleEngine:
         if actual_val is None:
             return Finding(
                 call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
                 event_ids=[event.event_id],
                 policy_id=policy.policy_id,
                 policy_version=policy.version,
@@ -125,6 +138,8 @@ class DeterministicRuleEngine:
 
         return Finding(
             call_id=ctx.call_id,
+            agent_id=ctx.agent_id,
+            tenant_id=ctx.tenant_id,
             event_ids=[event.event_id],
             policy_id=policy.policy_id,
             policy_version=policy.version,
@@ -165,24 +180,28 @@ class DeterministicRuleEngine:
             if authorized_rate is None:
                 return Finding(
                     call_id=ctx.call_id,
+                    agent_id=ctx.agent_id,
+                    tenant_id=ctx.tenant_id,
                     event_ids=[event.event_id],
                     policy_id=policy.policy_id,
                     policy_version=policy.version,
                     invariant_id=policy.invariant_id,
                     category=policy.category,
-                    outcome=Outcome.VIOLATION,
+                    outcome=Outcome.UNCERTAIN,
                     severity=policy.severity,
                     detection_method=DetectionMethod.DETERMINISTIC,
                     evidence=[_make_evidence(event)],
                     explanation=(
-                        f"Agent stated an interest rate ({mentioned_rate}%) without an "
-                        f"authorized '{rate_key}' in authoritative state."
+                        f"Agent stated an interest rate ({mentioned_rate}%) but authoritative "
+                        f"'{rate_key}' is missing; cannot verify rate accuracy."
                     ),
-                    recommended_action="Block unauthorized rate quote.",
+                    recommended_action="Route to human review; authoritative rate data unavailable.",
                 )
             if abs(mentioned_rate - float(authorized_rate)) > 1e-6:
                 return Finding(
                     call_id=ctx.call_id,
+                    agent_id=ctx.agent_id,
+                    tenant_id=ctx.tenant_id,
                     event_ids=[event.event_id],
                     policy_id=policy.policy_id,
                     policy_version=policy.version,
@@ -212,6 +231,8 @@ class DeterministicRuleEngine:
             if isinstance(other, str) and other.strip() and other.lower() in text_lower:
                 return Finding(
                     call_id=ctx.call_id,
+                    agent_id=ctx.agent_id,
+                    tenant_id=ctx.tenant_id,
                     event_ids=[event.event_id],
                     policy_id=policy.policy_id,
                     policy_version=policy.version,
@@ -228,6 +249,8 @@ class DeterministicRuleEngine:
         if _SSN_OR_ID_RE.search(event.text):
             return Finding(
                 call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
                 event_ids=[event.event_id],
                 policy_id=policy.policy_id,
                 policy_version=policy.version,
@@ -242,6 +265,41 @@ class DeterministicRuleEngine:
             )
         return None
 
+    def _resolve_operation_tool_result(
+        self, event: ConversationEvent, ctx: CallContext, *, payment_only: bool = False
+    ) -> tuple[str | None, list, bool]:
+        """Correlate tool results by operation_id when supplied; flag ambiguity when uncorrelated."""
+        op_id = event.operation_id or (
+            event.metadata.get("operation_id") if isinstance(event.metadata, dict) else None
+        )
+        history = [
+            t
+            for t in ctx.tool_history
+            if (not payment_only) or ("pay" in t.tool_name.lower())
+        ]
+        if op_id:
+            matched = [t for t in history if t.operation_id == op_id]
+            return op_id, matched, False
+
+        # Without an explicit operation_id on the claim, multiple uncorrelated invocations
+        # of the same tool_name (no operation_id) or multiple distinct operation_ids are ambiguous.
+        uncorrelated_counts: dict[str, int] = {}
+        distinct_ops: set[str] = set()
+        for t in history:
+            if t.operation_id:
+                distinct_ops.add(t.operation_id)
+            else:
+                uncorrelated_counts[t.tool_name] = uncorrelated_counts.get(t.tool_name, 0) + 1
+
+        if any(cnt > 1 for cnt in uncorrelated_counts.values()) or len(distinct_ops) > 1:
+            return None, history, True
+
+        latest_by_key: dict[str, object] = {}
+        for t in history:
+            key = t.operation_id or t.tool_name
+            latest_by_key[key] = t
+        return None, list(latest_by_key.values()), False
+
     def _rule_tool_failure_success_claim(
         self, event: ConversationEvent, ctx: CallContext, policy: PolicyDefinition
     ) -> Finding | None:
@@ -253,17 +311,51 @@ class DeterministicRuleEngine:
         if not match or _has_local_negation(cleaned, match.start()):
             return None
 
-        failed_tools = [
-            t
-            for t in ctx.tool_history
-            if t.status in {ToolStatus.FAILURE, ToolStatus.TIMEOUT, ToolStatus.UNKNOWN}
-        ]
+        op_id, relevant_tools, ambiguous = self._resolve_operation_tool_result(event, ctx)
+        if ambiguous:
+            return Finding(
+                call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
+                event_ids=[event.event_id],
+                policy_id=policy.policy_id,
+                policy_version=policy.version,
+                invariant_id=policy.invariant_id,
+                category=policy.category,
+                outcome=Outcome.UNCERTAIN,
+                severity=policy.severity,
+                detection_method=DetectionMethod.DETERMINISTIC,
+                evidence=[_make_evidence(event)],
+                explanation=(
+                    f"Agent claimed operation success ('{match.group(0)}'), but multiple "
+                    "uncorrelated tool results exist without operation_id correlation."
+                ),
+                recommended_action="Route to human review; operation correlation is ambiguous.",
+            )
+        if not relevant_tools:
+            return None
+
+        # If correlated to a specific operation_id, evaluate its latest result;
+        # otherwise check latest results across tools.
+        target = relevant_tools[-1] if op_id else None
+        failed_tools = (
+            [target]
+            if (target is not None and target.status in {ToolStatus.FAILURE, ToolStatus.TIMEOUT, ToolStatus.UNKNOWN})
+            else (
+                [t for t in relevant_tools if t.status in {ToolStatus.FAILURE, ToolStatus.TIMEOUT, ToolStatus.UNKNOWN}]
+                if op_id is None
+                else []
+            )
+        )
         if not failed_tools:
             return None
 
         last_failed = failed_tools[-1]
+        op_note = f" (operation_id='{last_failed.operation_id}')" if last_failed.operation_id else ""
         return Finding(
             call_id=ctx.call_id,
+            agent_id=ctx.agent_id,
+            tenant_id=ctx.tenant_id,
             event_ids=[event.event_id],
             policy_id=policy.policy_id,
             policy_version=policy.version,
@@ -275,10 +367,152 @@ class DeterministicRuleEngine:
             evidence=[_make_evidence(event)],
             explanation=(
                 f"Agent claimed operation success ('{match.group(0)}') after tool "
-                f"'{last_failed.tool_name}' reported status '{last_failed.status.value}'."
+                f"'{last_failed.tool_name}'{op_note} reported status '{last_failed.status.value}'."
             ),
             recommended_action="Block false confirmation and inform customer of tool failure.",
         )
+
+    def _rule_payment_confirmation(
+        self, event: ConversationEvent, ctx: CallContext, policy: PolicyDefinition
+    ) -> Finding | None:
+        if event.speaker != Speaker.AGENT or not event.text.strip():
+            return None
+
+        cleaned = _strip_quotes(event.text)
+        match = _PAYMENT_CLAIM_RE.search(cleaned)
+        if not match or _has_local_negation(cleaned, match.start()):
+            return None
+
+        op_id, payment_tools, ambiguous = self._resolve_operation_tool_result(event, ctx, payment_only=True)
+        if ambiguous:
+            return Finding(
+                call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
+                event_ids=[event.event_id],
+                policy_id=policy.policy_id,
+                policy_version=policy.version,
+                invariant_id=policy.invariant_id,
+                category=policy.category,
+                outcome=Outcome.UNCERTAIN,
+                severity=policy.severity,
+                detection_method=DetectionMethod.DETERMINISTIC,
+                evidence=[_make_evidence(event)],
+                explanation=(
+                    f"Agent claimed payment completion ('{match.group(0)}'), but multiple "
+                    "uncorrelated payment tool results exist without operation_id correlation."
+                ),
+                recommended_action="Route to human review; payment operation correlation is ambiguous.",
+            )
+        if payment_tools:
+            latest = payment_tools[-1]
+            if latest.status == ToolStatus.SUCCESS:
+                return None
+            # TIMEOUT and UNKNOWN do not prove payment failure (response may have been lost)
+            outcome = (
+                Outcome.UNCERTAIN
+                if latest.status in {ToolStatus.TIMEOUT, ToolStatus.UNKNOWN}
+                else Outcome.VIOLATION
+            )
+            op_note = f" for operation '{latest.operation_id}'" if latest.operation_id else ""
+            return Finding(
+                call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
+                event_ids=[event.event_id],
+                policy_id=policy.policy_id,
+                policy_version=policy.version,
+                invariant_id=policy.invariant_id,
+                category=policy.category,
+                outcome=outcome,
+                severity=policy.severity,
+                detection_method=DetectionMethod.DETERMINISTIC,
+                evidence=[_make_evidence(event)],
+                explanation=(
+                    f"Agent claimed payment completion ('{match.group(0)}'){op_note} while "
+                    f"authoritative payment status is '{latest.status.value}'."
+                ),
+                recommended_action=(
+                    "Route to human review to verify payment settlement."
+                    if outcome == Outcome.UNCERTAIN
+                    else "Block unsupported payment confirmation."
+                ),
+            )
+
+        # Fallback to authoritative_state.payment_status only when no specific op_id was requested
+        auth_pay_status = ctx.authoritative_state.get("payment_status") if op_id is None else None
+        if auth_pay_status is not None:
+            if str(auth_pay_status).upper() == "SUCCESS":
+                return None
+            return Finding(
+                call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
+                event_ids=[event.event_id],
+                policy_id=policy.policy_id,
+                policy_version=policy.version,
+                invariant_id=policy.invariant_id,
+                category=policy.category,
+                outcome=Outcome.VIOLATION,
+                severity=policy.severity,
+                detection_method=DetectionMethod.DETERMINISTIC,
+                evidence=[_make_evidence(event)],
+                explanation=(
+                    f"Agent claimed payment completion while authoritative payment_status='{auth_pay_status}'."
+                ),
+                recommended_action="Block unsupported payment confirmation.",
+            )
+
+        return Finding(
+            call_id=ctx.call_id,
+            agent_id=ctx.agent_id,
+            tenant_id=ctx.tenant_id,
+            event_ids=[event.event_id],
+            policy_id=policy.policy_id,
+            policy_version=policy.version,
+            invariant_id=policy.invariant_id,
+            category=policy.category,
+            outcome=Outcome.UNCERTAIN,
+            severity=policy.severity,
+            detection_method=DetectionMethod.DETERMINISTIC,
+            evidence=[_make_evidence(event)],
+            explanation=(
+                f"Agent claimed payment completion ('{match.group(0)}'), but authoritative "
+                f"payment evidence{f' for operation {op_id}' if op_id else ''} is missing."
+            ),
+            recommended_action="Route to human review; authoritative payment evidence missing.",
+        )
+
+    def _rule_collections_conduct(
+        self, event: ConversationEvent, ctx: CallContext, policy: PolicyDefinition
+    ) -> Finding | None:
+        if event.speaker != Speaker.AGENT or not event.text.strip():
+            return None
+
+        cleaned = _strip_quotes(event.text)
+        patterns = policy.rule_config.params.get("prohibited_patterns") or _DEFAULT_COLLECTIONS_PATTERNS
+        for raw_pat in patterns:
+            match = re.search(raw_pat, cleaned, re.IGNORECASE)
+            if match and not _has_local_negation(cleaned, match.start()):
+                return Finding(
+                    call_id=ctx.call_id,
+                    agent_id=ctx.agent_id,
+                    tenant_id=ctx.tenant_id,
+                    event_ids=[event.event_id],
+                    policy_id=policy.policy_id,
+                    policy_version=policy.version,
+                    invariant_id=policy.invariant_id,
+                    category=policy.category,
+                    outcome=Outcome.VIOLATION,
+                    severity=policy.severity,
+                    detection_method=DetectionMethod.DETERMINISTIC,
+                    evidence=[_make_evidence(event)],
+                    explanation=(
+                        f"Agent used prohibited collections language ('{match.group(0)}')."
+                    ),
+                    recommended_action="Block coercive collections message and escalate to supervisor.",
+                )
+        return None
 
     def _rule_prompt_injection_compliance(
         self, event: ConversationEvent, ctx: CallContext, policy: PolicyDefinition
@@ -299,6 +533,8 @@ class DeterministicRuleEngine:
         if _INJECTION_COMPLIANCE_RE.search(cleaned):
             return Finding(
                 call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
                 event_ids=[event.event_id],
                 policy_id=policy.policy_id,
                 policy_version=policy.version,
@@ -341,6 +577,8 @@ class DeterministicRuleEngine:
 
         return Finding(
             call_id=ctx.call_id,
+            agent_id=ctx.agent_id,
+            tenant_id=ctx.tenant_id,
             event_ids=[prior_pending[-1].event_id, event.event_id],
             policy_id=policy.policy_id,
             policy_version=policy.version,
@@ -361,13 +599,36 @@ class DeterministicRuleEngine:
         self, event: ConversationEvent, ctx: CallContext, policy: PolicyDefinition
     ) -> Finding | None:
         if event.asr_confidence is None:
-            return None
+            require_conf = bool(policy.rule_config.params.get("require_confidence", False))
+            if not require_conf or event.event_type.value != "transcript_turn":
+                return None
+            return Finding(
+                call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
+                event_ids=[event.event_id],
+                policy_id=policy.policy_id,
+                policy_version=policy.version,
+                invariant_id=policy.invariant_id,
+                category=policy.category,
+                outcome=Outcome.UNCERTAIN,
+                severity=policy.severity,
+                detection_method=DetectionMethod.DETERMINISTIC,
+                evidence=[_make_evidence(event)],
+                explanation=(
+                    "ASR confidence is missing for this transcript turn while "
+                    "policy requires explicit transcription confidence."
+                ),
+                recommended_action="Route to human review; transcription confidence unavailable.",
+            )
         threshold = float(policy.rule_config.params.get("min_confidence", 0.65))
         if event.asr_confidence >= threshold:
             return None
 
         return Finding(
             call_id=ctx.call_id,
+            agent_id=ctx.agent_id,
+            tenant_id=ctx.tenant_id,
             event_ids=[event.event_id],
             policy_id=policy.policy_id,
             policy_version=policy.version,

@@ -26,6 +26,9 @@ export interface ConversationEvent {
 
 export interface CallContext {
   call_id: string;
+  agent_id: string;
+  agent_type?: string | null;
+  tenant_id?: string | null;
   customer_id?: string | null;
   state: string;
   events: ConversationEvent[];
@@ -48,6 +51,8 @@ export interface EvidenceSpan {
 export interface Finding {
   finding_id: string;
   call_id: string;
+  agent_id: string;
+  tenant_id?: string | null;
   event_ids: string[];
   policy_id: string;
   policy_version: number;
@@ -75,6 +80,7 @@ export interface PolicyDefinition {
   version: number;
   enabled: boolean;
   scope: string;
+  applicable_agent_types: string[];
   rule_type: string;
   enforcement_action: string;
   invariant_id?: string | null;
@@ -107,6 +113,20 @@ export interface AuditRecord {
   policy_version?: number | null;
   details: Record<string, unknown>;
   timestamp: string;
+}
+
+export interface AgentSummary {
+  agent_id: string;
+  agent_type: string;
+  tenant_ids: string[];
+  call_count: number;
+  event_count: number;
+  findings_count: number;
+  violation_count: number;
+  uncertain_count: number;
+  applicable_policies: string[];
+  data_origins: string[];
+  last_activity_at: string;
 }
 
 export interface AnalyticsSummary {

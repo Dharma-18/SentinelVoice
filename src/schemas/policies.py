@@ -25,6 +25,7 @@ class PolicyDefinition(BaseModel):
     version: int = Field(default=1, ge=1)
     enabled: bool = Field(default=True)
     scope: str = Field(default="agent_utterance", max_length=64)
+    applicable_agent_types: list[str] = Field(default_factory=list)
     rule_type: RuleType
     enforcement_action: EnforcementAction = Field(default=EnforcementAction.ALERT)
     invariant_id: str | None = Field(default=None, max_length=32)
@@ -51,6 +52,7 @@ class PolicyCreateRequest(BaseModel):
     severity: Severity
     enabled: bool = Field(default=True)
     scope: str = Field(default="agent_utterance", max_length=64)
+    applicable_agent_types: list[str] = Field(default_factory=list)
     rule_type: RuleType
     enforcement_action: EnforcementAction = Field(default=EnforcementAction.ALERT)
     invariant_id: str | None = Field(default=None, max_length=32)

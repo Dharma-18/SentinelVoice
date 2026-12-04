@@ -29,6 +29,8 @@ class Finding(BaseModel):
 
     finding_id: str = Field(default_factory=lambda: f"fnd-{uuid4().hex[:12]}")
     call_id: str = Field(..., min_length=1)
+    agent_id: str = Field(default="default-agent", min_length=1)
+    tenant_id: str | None = None
     event_ids: list[str] = Field(..., min_length=1)
     policy_id: str = Field(..., min_length=1)
     policy_version: int = Field(..., ge=1)
@@ -62,6 +64,8 @@ class Alert(BaseModel):
     alert_id: str = Field(default_factory=lambda: f"alt-{uuid4().hex[:12]}")
     finding_id: str = Field(..., min_length=1)
     call_id: str = Field(..., min_length=1)
+    agent_id: str = Field(default="default-agent", min_length=1)
+    tenant_id: str | None = None
     policy_id: str = Field(..., min_length=1)
     severity: Severity
     dedup_key: str = Field(..., min_length=1)
@@ -77,6 +81,8 @@ class AuditRecord(BaseModel):
     audit_id: str = Field(default_factory=lambda: f"aud-{uuid4().hex[:12]}")
     entity_type: str = Field(..., min_length=1)
     entity_id: str = Field(..., min_length=1)
+    agent_id: str | None = None
+    tenant_id: str | None = None
     action: str = Field(..., min_length=1)
     actor: str = Field(default="system")
     outcome: str | None = None

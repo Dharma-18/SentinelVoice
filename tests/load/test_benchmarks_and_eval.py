@@ -25,3 +25,18 @@ async def test_load_benchmark_runs_and_reports_percentiles() -> None:
     assert bench["results"]["p50_call_latency_ms"] >= 0
     assert bench["results"]["p95_call_latency_ms"] >= bench["results"]["p50_call_latency_ms"]
     assert bench["results"]["p99_call_latency_ms"] >= bench["results"]["p95_call_latency_ms"]
+
+
+def test_cli_json_and_exit_codes(capsys) -> None:
+    import json
+    from src.benchmarks.__main__ import main
+
+    rc_ok = main(["--mode", "eval", "--json"])
+    assert rc_ok == 0
+    captured = json.loads(capsys.readouterr().out)
+    assert "evaluation" in captured
+    assert captured["evaluation"]["f1"] >= 0.9
+
+    rc_fail = main(["--mode", "eval", "--min-f1", "1.1", "--json"])
+    assert rc_fail == 1
+    capsys.readouterr()

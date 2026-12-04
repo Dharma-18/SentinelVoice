@@ -25,27 +25,40 @@ class ConversationContextService:
         self._call_locks: dict[str, threading.RLock] = {}
         self._contexts: dict[str, CallContext] = {}
 
-    def _get_call_lock(self, call_id: str) -> threading.RLock:
+    def _context_key(self, call_id: str, tenant_id: str | None = None) -> str:
+        return f"{tenant_id or 'default'}::{call_id}"
+
+    def _get_call_lock(self, context_key: str) -> threading.RLock:
         with self._global_lock:
-            if call_id not in self._call_locks:
-                self._call_locks[call_id] = threading.RLock()
-            return self._call_locks[call_id]
+            if context_key not in self._call_locks:
+                self._call_locks[context_key] = threading.RLock()
+            return self._call_locks[context_key]
 
     def add_events(self, events: list[ConversationEvent]) -> list[CallContext]:
-        """Add validated events to their respective call contexts."""
-        updated_call_ids: set[str] = set()
+        """Add validated events to their respective tenant- and call-isolated contexts."""
+        updated_keys: set[str] = set()
         for event in events:
-            lock = self._get_call_lock(event.call_id)
+            key = self._context_key(event.call_id, event.tenant_id)
+            lock = self._get_call_lock(key)
             with lock:
-                ctx = self._contexts.get(event.call_id)
+                ctx = self._contexts.get(key)
                 if ctx is None:
                     ctx = CallContext(
                         call_id=event.call_id,
+                        agent_id=event.agent_id,
+                        agent_type=event.agent_type,
+                        tenant_id=event.tenant_id,
                         customer_id=event.customer_id,
                         data_origin=event.data_origin,
                     )
-                    self._contexts[event.call_id] = ctx
+                    self._contexts[key] = ctx
 
+                if ctx.agent_id == "default-agent" and event.agent_id != "default-agent":
+                    ctx.agent_id = event.agent_id
+                if ctx.agent_type is None and event.agent_type is not None:
+                    ctx.agent_type = event.agent_type
+                if ctx.tenant_id is None and event.tenant_id is not None:
+                    ctx.tenant_id = event.tenant_id
                 if ctx.customer_id is None and event.customer_id is not None:
                     ctx.customer_id = event.customer_id
 
@@ -57,9 +70,16 @@ class ConversationContextService:
                 if not any(e.event_id == event.event_id for e in ctx.events):
                     ctx.events.append(event)
                     self._recompute_context(ctx)
-                updated_call_ids.add(event.call_id)
+                updated_keys.add(key)
 
-        return [self.get_context(cid) for cid in sorted(updated_call_ids) if self.get_context(cid) is not None]
+        result: list[CallContext] = []
+        for key in sorted(updated_keys):
+            lock = self._get_call_lock(key)
+            with lock:
+                ctx = self._contexts.get(key)
+                if ctx is not None:
+                    result.append(ctx.model_copy(deep=True))
+        return result
 
     def _recompute_context(self, ctx: CallContext) -> None:
         """Sort events deterministically and rebuild authoritative state & gaps."""
@@ -95,20 +115,42 @@ class ConversationContextService:
             ctx.state = CallProcessingState.PARTIAL if missing else CallProcessingState.ACTIVE
         ctx.updated_at = datetime.now(timezone.utc)
 
-    def get_context(self, call_id: str) -> CallContext | None:
-        """Return a copy of the reconstructed context for call_id."""
-        lock = self._get_call_lock(call_id)
-        with lock:
-            ctx = self._contexts.get(call_id)
-            return ctx.model_copy(deep=True) if ctx is not None else None
+    def get_context(self, call_id: str, tenant_id: str | None = None) -> CallContext | None:
+        """Return a copy of the reconstructed context for (tenant_id, call_id)."""
+        if tenant_id is not None:
+            key = self._context_key(call_id, tenant_id)
+            lock = self._get_call_lock(key)
+            with lock:
+                ctx = self._contexts.get(key)
+                return ctx.model_copy(deep=True) if ctx is not None else None
 
-    def list_contexts(self) -> list[CallContext]:
-        """Return all call contexts sorted by updated_at descending."""
+        # Default-tenant lookup first for backward compatibility
+        default_key = self._context_key(call_id, None)
+        lock = self._get_call_lock(default_key)
+        with lock:
+            ctx = self._contexts.get(default_key)
+            if ctx is not None:
+                return ctx.model_copy(deep=True)
+
+        # Fallback: only return if call_id exists in exactly one tenant (never mix across tenants)
         with self._global_lock:
-            call_ids = list(self._contexts.keys())
-        contexts = [self.get_context(cid) for cid in call_ids]
-        return sorted(
-            [c for c in contexts if c is not None],
-            key=lambda c: c.updated_at,
-            reverse=True,
-        )
+            matches = [k for k, v in self._contexts.items() if v.call_id == call_id]
+        if len(matches) == 1:
+            lock = self._get_call_lock(matches[0])
+            with lock:
+                ctx = self._contexts.get(matches[0])
+                return ctx.model_copy(deep=True) if ctx is not None else None
+        return None
+
+    def list_contexts(self, tenant_id: str | None = None) -> list[CallContext]:
+        """Return call contexts (optionally filtered by tenant_id) sorted by updated_at descending."""
+        with self._global_lock:
+            keys = list(self._contexts.keys())
+        contexts: list[CallContext] = []
+        for k in keys:
+            lock = self._get_call_lock(k)
+            with lock:
+                ctx = self._contexts.get(k)
+                if ctx is not None and (tenant_id is None or ctx.tenant_id == tenant_id):
+                    contexts.append(ctx.model_copy(deep=True))
+        return sorted(contexts, key=lambda c: c.updated_at, reverse=True)

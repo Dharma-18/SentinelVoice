@@ -15,12 +15,12 @@ def test_end_to_end_demo_ingestion_findings_review_and_audit(tmp_path) -> None:
     assert r.status_code == 200
     data = r.json()
     assert data["label"] == "SIMULATED_SAMPLE_DATA"
-    assert data["ingestion"]["accepted_count"] == 9
-    assert data["findings_count"] >= 4
+    assert data["ingestion"]["accepted_count"] == 11
+    assert data["findings_count"] >= 5
 
     # 2. Verify calls and call detail
     calls_resp = client.get("/api/calls").json()
-    assert len(calls_resp["calls"]) == 4
+    assert len(calls_resp["calls"]) == 5
 
     detail = client.get("/api/calls/sim-call-loan-001").json()
     assert detail["call"]["authoritative_state"]["loan_status"] == "PENDING"
@@ -70,5 +70,5 @@ def test_end_to_end_demo_ingestion_findings_review_and_audit(tmp_path) -> None:
     app.state.pipeline.store.close()
     app2 = create_app(db_path=db_file)
     client2 = TestClient(app2)
-    assert len(client2.get("/api/calls").json()["calls"]) == 4
+    assert len(client2.get("/api/calls").json()["calls"]) == 5
     app2.state.pipeline.store.close()

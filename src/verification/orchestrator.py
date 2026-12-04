@@ -80,6 +80,8 @@ class VerificationOrchestrator:
             # INV-06 / Section 10: timeout is PROCESSING_ERROR, never SAFE
             return Finding(
                 call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
                 event_ids=[event.event_id],
                 policy_id=policy.policy_id,
                 policy_version=policy.version,
@@ -95,6 +97,8 @@ class VerificationOrchestrator:
         except Exception as exc:
             return Finding(
                 call_id=ctx.call_id,
+                agent_id=ctx.agent_id,
+                tenant_id=ctx.tenant_id,
                 event_ids=[event.event_id],
                 policy_id=policy.policy_id,
                 policy_version=policy.version,
@@ -113,6 +117,8 @@ class VerificationOrchestrator:
 
         return Finding(
             call_id=ctx.call_id,
+            agent_id=ctx.agent_id,
+            tenant_id=ctx.tenant_id,
             event_ids=[event.event_id],
             policy_id=policy.policy_id,
             policy_version=policy.version,

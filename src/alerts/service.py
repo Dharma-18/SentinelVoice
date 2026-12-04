@@ -17,7 +17,7 @@ class AlertService:
         if finding.outcome == Outcome.SAFE:
             return None
 
-        dedup_key = f"{finding.call_id}:{finding.policy_id}:{finding.outcome.value}"
+        dedup_key = f"{finding.tenant_id or 'default'}:{finding.call_id}:{finding.policy_id}:{finding.outcome.value}"
         existing = self._store.get_open_alert_by_dedup(dedup_key)
         now = datetime.now(timezone.utc)
 
@@ -30,6 +30,8 @@ class AlertService:
         alert = Alert(
             finding_id=finding.finding_id,
             call_id=finding.call_id,
+            agent_id=finding.agent_id,
+            tenant_id=finding.tenant_id,
             policy_id=finding.policy_id,
             severity=finding.severity,
             dedup_key=dedup_key,
@@ -41,6 +43,8 @@ class AlertService:
             AuditRecord(
                 entity_type="alert",
                 entity_id=alert.alert_id,
+                agent_id=finding.agent_id,
+                tenant_id=finding.tenant_id,
                 action="ALERT_CREATED",
                 outcome=finding.outcome.value,
                 policy_id=finding.policy_id,
