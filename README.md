@@ -158,7 +158,7 @@ These are synthetic evaluation and in-process benchmark results, not production 
 - **Automated tests:** 67 passed, 0 failed, 0 skipped, 1 non-blocking warning.
 - **Frontend:** Production build completed successfully.
 - **Native launch:** `.\run.ps1` one-command startup validated in under three minutes in the prepared environment.
-- **Docker:** Image build, container startup, API health, dashboard availability, and SQLite volume persistence after container restart verified locally.
+- **Docker:** Manually verified image build, container startup, API health, dashboard availability, and SQLite volume persistence after container restart. This was a manual deployment check, not an automated repository test.
 - **Ingestion reliability:** Transactional batch persistence, rollback on failed writes, and retry-safe idempotency verified.
 - **Memory management:** Bounded LRU context and fingerprint caches, SQLite-backed rehydration, and bounded quarantine retention.
 - **Semantic adapter:** Eight controlled HTTP scenarios tested valid responses and failure handling, including authentication errors, server errors, malformed responses, timeouts, and connection failures.

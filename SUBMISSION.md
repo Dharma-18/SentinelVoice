@@ -46,8 +46,8 @@ Concurrent duplicate ingestion, persistence rollback, retry behavior, and tenant
 - **Baseline load:** 3,000 events at concurrency 8; 345.54 events/sec, 57.59 calls/sec, zero errors; p50 15.05 ms, p95 34.37 ms, p99 49.70 ms.
 - **Sustained multi-tenant test:** 450 calls and 2,700 events across five tenants and three agents at concurrency 16; 179.88 events/sec, 29.98 calls/sec, zero errors, p99 40.785 ms.
 - **Held-out synthetic evaluation:** 12 scenarios; TP=8, FP=0, TN=4, FN=0; precision, recall, and F1=1.0. This is a small synthetic evaluation, not proof of real-world generalization.
-- **Automated tests:** 67 passed, zero failed. Eight controlled HTTP adapter scenarios verified valid responses and failure handling, including authentication errors, server errors, malformed responses, timeouts, and connection failures.
-- **Deployment validation:** The native `run.ps1` one-command launch was validated in under three minutes. The frontend production build and Docker image build succeeded. The Docker container passed health checks, and SQLite volume persistence was verified after container restart.
+- **Automated tests:** 67 passed, zero failed. Eight controlled HTTP adapter scenarios were separately exercised against a local test server; these scenarios are not part of the committed automated test suite.
+- **Deployment validation:** The native `run.ps1` launch was observed to complete in under three minutes in the prepared environment. The frontend production build succeeded. Docker image build, container health, and SQLite volume persistence after restart were manually verified.
 
 The 100,000-calls/day target corresponds to approximately 6.94 events/sec average at six events per call. Benchmarks are local prototype measurements, not production-capacity guarantees.
 
