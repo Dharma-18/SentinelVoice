@@ -5,7 +5,7 @@
 - **Institution:** Madras Institute of Technology, Anna University
 - **College Roll Number:** 2023503068
 - **Repository:** https://github.com/Dharma-18/SentinelVoice
-- **Target Commit SHA:** 96b25ce51f158e0afc12aaadcaddfb7347dd9c0e
+- **Target Commit SHA:** 904b2a23ed8a4179f43a9d4423384dbbeb8cdb54
 
 ## 1. Problem Definition
 
