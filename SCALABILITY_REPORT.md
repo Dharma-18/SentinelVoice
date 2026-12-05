@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-04
 **Status of Production Code:** Unmodified (read-only validation)
-
+**Implementation status update — 2026-12-05:** The memory-growth observations in this report describe the implementation before bounded-memory hardening. The current implementation includes a bounded 2,000-context LRU cache, 1,024 striped locks, a bounded 50,000-entry fingerprint cache, and a bounded 1,000-entry quarantine queue. Historical measurements and projections in this report should not be interpreted as measurements of the hardened implementation. A new equivalent long-duration soak test against the hardened implementation has not been established.
 ---
 
 ## 1. Test Environment

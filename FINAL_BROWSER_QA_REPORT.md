@@ -20,18 +20,32 @@
 ---
 
 ## 2. Browser & Automation Method
-- **Chrome (Chromium via Chrome DevTools):** Executed interactively on `http://127.0.0.1:8014/`.
-- **Firefox / WebKit:** **NOT TESTED** (not installed on host).
-- **Docker:** **NOT TESTED** (postponed).
+
+Chrome (Chromium via Chrome DevTools): Executed interactively on http://127.0.0.1:8014/ during the original December 4 QA run.
+
+Firefox / WebKit: NOT TESTED (not installed on host).
+
+Docker: Not tested during the original December 4 QA run. Subsequent manual Docker verification was completed on December 5; see Section 7.
 
 ---
 
 ## 3. Test Summary
-- **PASS:** 24 (10 live Chrome browser sections + 5 HTTP/BUG-09/startup checks + 3 responsive viewports + `pytest` 46/46 + `npm run build` + `extended_scalability` + 3 API/seed checks)
-- **FAIL:** 0
-- **BLOCKED:** 0
-- **NOT TESTED:** 3 (Firefox, WebKit/Safari, Docker)
 
+Original December 4 QA run:
+
+PASS: 24 (10 live Chrome browser sections + 5 HTTP/BUG-09/startup checks + 3 responsive viewports + pytest 46/46 + npm run build + extended_scalability + 3 API/seed checks).
+
+FAIL: 0.
+
+BLOCKED: 0.
+
+NOT TESTED: Firefox, WebKit/Safari, Docker during the original run.
+
+Subsequent December 5 verification:
+
+Docker image build, container health, dashboard HTTP response, and named-volume persistence after container restart were manually verified.
+
+These checks are additional verification and are not included in the original December 4 test count
 ---
 
 ## 4. Section-by-Section Results
@@ -92,13 +106,51 @@
 
 ---
 
-## 7. Remaining Limitations
-- Authentication and RBAC are not implemented (`?tenant_id=` is a query filter, not a security boundary; prototype only).
-- Dashboard Policies tab does not expose a `rule_config.params` JSON editor (configurable via `PUT /api/policies/{policy_id}`).
-- Firefox, WebKit/Safari, and Docker remain untested locally.
+## 7. Remaining Limitations & Subsequent Verification
+
+Original browser QA limitations
+
+Authentication and RBAC are not implemented (?tenant_id= is a query filter, not a security boundary; prototype only).
+
+Dashboard Policies tab does not expose a rule_config.params JSON editor (configuration is available through PUT /api/policies/{policy_id}).
+
+Firefox and WebKit/Safari browser compatibility remain untested.
+
+Docker verification update — 2026-12-05
+
+Docker verification was performed after the original browser QA report was completed.
+
+Manual checks completed:
+
+Built the Docker image successfully:
+
+docker build -t sentinelvoice:final .
+
+Started the sentinelvoice-final container using the sentinelvoice:final image and a named persistent volume, sentinelvoice_data.
+
+Verified the API health endpoint returned healthy.
+
+Verified the dashboard endpoint returned HTTP 200.
+
+Restarted the container:
+
+docker restart sentinelvoice-final
+
+Checked the API health endpoint again after restart. It returned healthy, and previously persisted call data remained available (total_calls: 1).
+
+Verification boundary: These were manual Docker checks performed on December 5. They were not part of the original December 4 browser regression run and should not be represented as a committed automated Docker test suite.
 
 ---
 
 ## 8. Final Recommendation
 
-**READY FOR FINAL REVIEW**
+READY FOR FINAL REVIEW
+
+The December 4 Windows-native Chrome regression run completed with zero reported failures. Dashboard navigation, core workflows, tenant isolation scenarios, policy management, inline gate simulation, analytics, benchmarks, health checks, and responsive layouts were verified in that run.
+
+Subsequent manual Docker verification on December 5 confirmed successful image creation, container health, dashboard availability, and persistence of call data across a container restart using a named volume.
+
+Firefox and WebKit/Safari compatibility remain untested. Authentication/RBAC and the other documented prototype limitations remain applicable.
+
+The reports distinguish original test evidence from subsequent manual verification. No claim is made that a 24-hour soak test, production-scale deployment, or untested browser compatibility has been established.
+
